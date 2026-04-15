@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "WhatsApp Manager"
+version = "1.0.0"
+id = "artifacts/whatsapp-manager"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+name = "expo"
+paths = [ "/" ]
+localPort = 23976
+
+[services.development]
+run = "pnpm --filter @workspace/whatsapp-manager run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/whatsapp-manager", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/whatsapp-manager", "run", "serve" ]
+
+[services.env]
+PORT = "23976"
+BASE_PATH = "/"

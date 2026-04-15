@@ -1,0 +1,8 @@
+uploads = []
+outputs = []
+
+[[generated]]
+id = "mHflmmnAcigD5ZWLctS_o"
+uri = "file://artifacts/whatsapp-manager/assets/images/icon.png"
+type = "image"
+title = "whatsapp manager app icon"
