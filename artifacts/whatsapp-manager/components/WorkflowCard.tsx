@@ -1,9 +1,26 @@
 import { Feather } from "@expo/vector-icons";
+import type { ComponentProps } from "react";
 import * as Haptics from "expo-haptics";
 import React from "react";
 import { StyleSheet, Switch, Text, TouchableOpacity, View } from "react-native";
 import { useColors } from "@/hooks/useColors";
 import type { N8NWorkflow } from "@/context/AppContext";
+
+type FeatherName = ComponentProps<typeof Feather>["name"];
+const ICON_MAP: Record<string, FeatherName> = {
+  shield: "shield",
+  "message-square": "message-square",
+  radio: "radio",
+  users: "users",
+  cpu: "cpu",
+  target: "target",
+  zap: "zap",
+  settings: "settings",
+  link: "link",
+};
+function getIcon(name: string): FeatherName {
+  return ICON_MAP[name] ?? "zap";
+}
 
 interface Props {
   workflow: N8NWorkflow;
@@ -36,7 +53,7 @@ export function WorkflowCard({ workflow, onPress, onToggle }: Props) {
     >
       <View style={styles.header}>
         <View style={[styles.iconWrap, { backgroundColor: `${catColor}22` }]}>
-          <Feather name={workflow.icon as any} size={20} color={catColor} />
+          <Feather name={getIcon(workflow.icon)} size={20} color={catColor} />
         </View>
         <View style={styles.titleBlock}>
           <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>

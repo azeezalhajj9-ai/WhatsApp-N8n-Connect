@@ -1,4 +1,19 @@
 import { Feather } from "@expo/vector-icons";
+import type { ComponentProps } from "react";
+
+type FeatherName = ComponentProps<typeof Feather>["name"];
+const ICON_MAP: Record<string, FeatherName> = {
+  shield: "shield",
+  "message-square": "message-square",
+  radio: "radio",
+  users: "users",
+  cpu: "cpu",
+  target: "target",
+  zap: "zap",
+};
+function getIcon(name: string): FeatherName {
+  return ICON_MAP[name] ?? "zap";
+}
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
 import React, { useState } from "react";
@@ -162,7 +177,7 @@ export default function WorkflowDetailScreen() {
         {/* Hero Card */}
         <View style={[styles.heroCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={[styles.heroIcon, { backgroundColor: `${catColor}22` }]}>
-            <Feather name={workflow.icon as any} size={30} color={catColor} />
+            <Feather name={getIcon(workflow.icon)} size={30} color={catColor} />
           </View>
           <Text style={[styles.heroTitle, { color: colors.foreground }]}>{workflow.name}</Text>
           <Text style={[styles.heroDesc, { color: colors.mutedForeground }]}>{workflow.description}</Text>
