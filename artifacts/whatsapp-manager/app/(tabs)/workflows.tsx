@@ -1,4 +1,3 @@
-import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import React, { useState } from "react";
@@ -23,59 +22,69 @@ export default function WorkflowsScreen() {
   const { workflows, updateWorkflow } = useApp();
   const [selectedCat, setSelectedCat] = useState("All");
 
-  const filtered = selectedCat === "All"
-    ? workflows
-    : workflows.filter((w) => w.category === selectedCat);
+  const filtered =
+    selectedCat === "All"
+      ? workflows
+      : workflows.filter((w) => w.category === selectedCat);
 
   const activeCount = workflows.filter((w) => w.active).length;
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <View style={[styles.header, { paddingTop: topPad + 16 }]}>
-        <View>
+      {/* Fixed header — never scrolls */}
+      <View style={{ paddingTop: topPad + 16 }}>
+        <View style={styles.header}>
           <Text style={[styles.headerTitle, { color: colors.foreground }]}>Workflows</Text>
           <Text style={[styles.headerSub, { color: colors.mutedForeground }]}>
             {activeCount} active workflow{activeCount !== 1 ? "s" : ""}
           </Text>
         </View>
+
+        {/* Category filter pills — fixed row, does NOT re-layout on selection */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.catsScroll}
+          contentContainerStyle={styles.catsContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          {CATEGORIES.map((cat) => {
+            const active = selectedCat === cat;
+            return (
+              <TouchableOpacity
+                key={cat}
+                activeOpacity={0.7}
+                style={[
+                  styles.catPill,
+                  active
+                    ? { backgroundColor: colors.primary, borderColor: colors.primary }
+                    : { backgroundColor: colors.card, borderColor: colors.border },
+                ]}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  setSelectedCat(cat);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.catText,
+                    { color: active ? colors.primaryForeground : colors.mutedForeground },
+                  ]}
+                >
+                  {cat}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
 
+      {/* Cards list — flex:1 so it fills remaining space below header + pills */}
       <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.cats}
-      >
-        {CATEGORIES.map((cat) => (
-          <TouchableOpacity
-            key={cat}
-            style={[
-              styles.catPill,
-              {
-                backgroundColor: selectedCat === cat ? colors.primary : colors.card,
-                borderColor: selectedCat === cat ? colors.primary : colors.border,
-              },
-            ]}
-            onPress={() => {
-              Haptics.selectionAsync();
-              setSelectedCat(cat);
-            }}
-          >
-            <Text
-              style={[
-                styles.catText,
-                { color: selectedCat === cat ? colors.primaryForeground : colors.mutedForeground },
-              ]}
-            >
-              {cat}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-
-      <ScrollView
+        style={styles.list}
         contentContainerStyle={[
-          styles.list,
+          styles.listContent,
           { paddingBottom: (Platform.OS === "web" ? 34 : insets.bottom) + 90 },
         ]}
         showsVerticalScrollIndicator={false}
@@ -84,7 +93,9 @@ export default function WorkflowsScreen() {
           <WorkflowCard
             key={wf.id}
             workflow={wf}
-            onPress={() => router.push({ pathname: "/workflow/[id]", params: { id: wf.id } })}
+            onPress={() =>
+              router.push({ pathname: "/workflow/[id]", params: { id: wf.id } })
+            }
             onToggle={(active) => updateWorkflow(wf.id, { active })}
           />
         ))}
@@ -110,24 +121,30 @@ const styles = StyleSheet.create({
     fontFamily: "Inter_400Regular",
     marginTop: 2,
   },
-  cats: {
-    flexDirection: "row",
-    alignItems: "center",
+  catsScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  catsContent: {
     paddingHorizontal: 20,
-    paddingBottom: 16,
-    gap: 8,
+    paddingBottom: 14,
+    flexDirection: "row",
   },
   catPill: {
     paddingHorizontal: 16,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: 100,
     borderWidth: 1,
+    marginRight: 8,
   },
   catText: {
     fontSize: 13,
     fontFamily: "Inter_500Medium",
   },
   list: {
+    flex: 1,
+  },
+  listContent: {
     paddingHorizontal: 20,
     paddingTop: 4,
   },
