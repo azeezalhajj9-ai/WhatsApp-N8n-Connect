@@ -35,6 +35,10 @@ export default function RootLayout() {
     Inter_500Medium,
     Inter_600SemiBold,
     Inter_700Bold,
+    // Explicitly load Feather icon font — required on Android with New Architecture (Expo SDK 52+)
+    // The font is bundled inside @expo/vector-icons; we load it here so it's available
+    // before any Feather component renders.
+    Feather: require("@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/Feather.ttf"),
   });
 
   useEffect(() => {
@@ -43,6 +47,7 @@ export default function RootLayout() {
     }
   }, [fontsLoaded, fontError]);
 
+  // Show nothing until fonts are ready (SplashScreen covers it)
   if (!fontsLoaded && !fontError) return null;
 
   return (
@@ -50,7 +55,7 @@ export default function RootLayout() {
       <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
           <AppProvider>
-            <GestureHandlerRootView>
+            <GestureHandlerRootView style={{ flex: 1 }}>
               <KeyboardProvider>
                 <RootLayoutNav />
               </KeyboardProvider>
