@@ -3,8 +3,10 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import React, { useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -21,25 +23,44 @@ import { useColors } from "@/hooks/useColors";
 export default function HomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { instances, addInstance, removeInstance, updateInstance, settings } = useApp();
+  const {
+    instances,
+    addInstance,
+    removeInstance,
+    updateInstance,
+    settings,
+    syncStatus,
+    fetchEvolutionInstances,
+  } = useApp();
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKey, setNewKey] = useState("");
   const [qrModal, setQrModal] = useState<{ id: string; name: string } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const connectedCount = instances.filter((i) => i.status === "connected").length;
+  const isEvolutionConfigured = !!(settings.evolutionApiUrl && settings.evolutionApiKey);
+  const isSyncing = syncStatus.evolution === "loading";
 
-  const handleAddInstance = async () => {
+  const handleRefresh = async () => {
+    if (!isEvolutionConfigured) return;
+    setRefreshing(true);
+    await fetchEvolutionInstances();
+    setRefreshing(false);
+  };
+
+  const handleAddInstance = () => {
     if (!newName.trim()) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const id = newKey.trim() || newName.trim().toLowerCase().replace(/\s+/g, "-") + "-" + Date.now();
-    const instance = {
+    const id =
+      newKey.trim() ||
+      newName.trim().toLowerCase().replace(/\s+/g, "-") + "-" + Date.now();
+    addInstance({
       id,
       name: newName.trim(),
       instanceKey: id,
-      status: "disconnected" as const,
-    };
-    addInstance(instance);
+      status: "disconnected",
+    });
     setNewName("");
     setNewKey("");
     setShowAdd(false);
@@ -49,7 +70,7 @@ export default function HomeScreen() {
     if (!settings.evolutionApiUrl) {
       Alert.alert(
         "Setup Required",
-        "Please configure your Evolution API URL in Settings before connecting.",
+        "Configure your Evolution API URL in Settings before connecting.",
         [
           { text: "Go to Settings", onPress: () => router.push("/(tabs)/settings") },
           { text: "Cancel", style: "cancel" },
@@ -79,21 +100,60 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
+      {/* Header */}
       <View style={[styles.header, { paddingTop: topPad + 16 }]}>
-        <View>
-          <Text style={[styles.headerTitle, { color: colors.foreground }]}>WhatsApp</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.headerTitle, { color: colors.foreground }]}>Instances</Text>
           <Text style={[styles.headerSub, { color: colors.mutedForeground }]}>
-            {connectedCount} of {instances.length} instance{instances.length !== 1 ? "s" : ""} connected
+            {connectedCount} of {instances.length} connected
           </Text>
         </View>
-        <TouchableOpacity
-          style={[styles.addBtn, { backgroundColor: colors.primary }]}
-          onPress={() => setShowAdd((v) => !v)}
-        >
-          <Feather name={showAdd ? "x" : "plus"} size={20} color={colors.primaryForeground} />
-        </TouchableOpacity>
+        <View style={styles.headerBtns}>
+          {isEvolutionConfigured && (
+            <TouchableOpacity
+              style={[styles.iconBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+              onPress={handleRefresh}
+              disabled={isSyncing}
+            >
+              {isSyncing ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Feather name="refresh-cw" size={17} color={colors.primary} />
+              )}
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={[styles.addBtn, { backgroundColor: colors.primary }]}
+            onPress={() => setShowAdd((v) => !v)}
+          >
+            <Feather
+              name={showAdd ? "x" : "plus"}
+              size={20}
+              color={colors.primaryForeground}
+            />
+          </TouchableOpacity>
+        </View>
       </View>
 
+      {/* Sync status strip */}
+      {syncStatus.evolution === "success" && syncStatus.evolutionCount !== undefined && (
+        <View style={[styles.strip, { backgroundColor: `${colors.success}18` }]}>
+          <Feather name="check-circle" size={13} color={colors.success} />
+          <Text style={[styles.stripText, { color: colors.success }]}>
+            {syncStatus.evolutionCount} instance{syncStatus.evolutionCount !== 1 ? "s" : ""} synced from Evolution API
+          </Text>
+        </View>
+      )}
+      {syncStatus.evolution === "error" && (
+        <View style={[styles.strip, { backgroundColor: `${colors.destructive}15` }]}>
+          <Feather name="alert-circle" size={13} color={colors.destructive} />
+          <Text style={[styles.stripText, { color: colors.destructive }]} numberOfLines={1}>
+            Sync failed: {syncStatus.evolutionError}
+          </Text>
+        </View>
+      )}
+
+      {/* Add Instance Form */}
       {showAdd && (
         <View style={[styles.addCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.addTitle, { color: colors.foreground }]}>New Instance</Text>
@@ -107,7 +167,7 @@ export default function HomeScreen() {
           />
           <TextInput
             style={[styles.input, { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border }]}
-            placeholder="Instance key (optional, auto-generated)"
+            placeholder="Instance key (optional)"
             placeholderTextColor={colors.mutedForeground}
             value={newKey}
             onChangeText={setNewKey}
@@ -118,17 +178,31 @@ export default function HomeScreen() {
             onPress={handleAddInstance}
             disabled={!newName.trim()}
           >
-            <Text style={[styles.createBtnText, { color: colors.primaryForeground }]}>Create Instance</Text>
+            <Text style={[styles.createBtnText, { color: colors.primaryForeground }]}>
+              Create Instance
+            </Text>
           </TouchableOpacity>
         </View>
       )}
 
+      {/* Instance List */}
       <ScrollView
+        style={styles.list}
         contentContainerStyle={[
-          styles.list,
+          styles.listContent,
           { paddingBottom: (Platform.OS === "web" ? 34 : insets.bottom) + 90 },
         ]}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          isEvolutionConfigured ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          ) : undefined
+        }
       >
         {instances.length === 0 ? (
           <View style={styles.empty}>
@@ -137,8 +211,19 @@ export default function HomeScreen() {
             </View>
             <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No instances yet</Text>
             <Text style={[styles.emptyHint, { color: colors.mutedForeground }]}>
-              Add your first WhatsApp instance to get started. Tap the + button above.
+              {isEvolutionConfigured
+                ? "Pull down to sync from Evolution API, or tap + to add manually."
+                : "Configure your Evolution API in Settings to auto-import instances, or tap + to add manually."}
             </Text>
+            {isEvolutionConfigured && (
+              <TouchableOpacity
+                style={[styles.syncBtn, { backgroundColor: `${colors.primary}18`, borderColor: `${colors.primary}44` }]}
+                onPress={handleRefresh}
+              >
+                <Feather name="refresh-cw" size={15} color={colors.primary} />
+                <Text style={[styles.syncBtnText, { color: colors.primary }]}>Sync from Evolution API</Text>
+              </TouchableOpacity>
+            )}
           </View>
         ) : (
           instances.map((inst) => (
@@ -152,22 +237,20 @@ export default function HomeScreen() {
         )}
       </ScrollView>
 
+      {/* QR Modal */}
       {qrModal && (
         <QRModal
           visible={!!qrModal}
           instanceId={qrModal.id}
           instanceName={qrModal.name}
           onClose={() => {
-            setQrModal(null);
-            // Reset to disconnected if user closes without connecting
-            const inst = instances.find((i) => i.id === qrModal.id);
+            const inst = instances.find((i) => i.id === qrModal?.id);
             if (inst && inst.status === "connecting") {
               updateInstance(qrModal.id, { status: "disconnected" });
             }
+            setQrModal(null);
           }}
-          onConnected={() => {
-            // handled inside modal
-          }}
+          onConnected={() => {}}
         />
       )}
     </View>
@@ -175,15 +258,13 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
+  root: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
     paddingHorizontal: 20,
-    paddingBottom: 16,
+    paddingBottom: 12,
   },
   headerTitle: {
     fontSize: 28,
@@ -194,17 +275,41 @@ const styles = StyleSheet.create({
     fontFamily: "Inter_400Regular",
     marginTop: 2,
   },
+  headerBtns: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 4,
+  },
+  iconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+  },
   addBtn: {
     width: 40,
     height: 40,
     borderRadius: 20,
     alignItems: "center",
     justifyContent: "center",
-    marginTop: 4,
+  },
+  strip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 8,
+  },
+  stripText: {
+    fontSize: 13,
+    fontFamily: "Inter_500Medium",
+    flex: 1,
   },
   addCard: {
-    margin: 20,
-    marginTop: 0,
+    marginHorizontal: 20,
+    marginBottom: 12,
     padding: 16,
     borderRadius: 14,
     borderWidth: 1,
@@ -233,9 +338,10 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: "Inter_600SemiBold",
   },
-  list: {
+  list: { flex: 1 },
+  listContent: {
     paddingHorizontal: 20,
-    paddingTop: 8,
+    paddingTop: 4,
   },
   empty: {
     alignItems: "center",
@@ -259,5 +365,19 @@ const styles = StyleSheet.create({
     fontFamily: "Inter_400Regular",
     textAlign: "center",
     lineHeight: 21,
+  },
+  syncBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 4,
+  },
+  syncBtnText: {
+    fontSize: 14,
+    fontFamily: "Inter_500Medium",
   },
 });

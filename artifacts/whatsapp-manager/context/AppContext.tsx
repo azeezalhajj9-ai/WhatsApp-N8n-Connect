@@ -8,6 +8,7 @@ import React, {
 } from "react";
 
 export type ConnectionStatus = "disconnected" | "connecting" | "connected" | "qr_ready";
+export type SyncState = "idle" | "loading" | "success" | "error";
 
 export interface WhatsAppInstance {
   id: string;
@@ -17,6 +18,7 @@ export interface WhatsAppInstance {
   phone?: string;
   profilePic?: string;
   lastConnected?: string;
+  fromApi?: boolean;
 }
 
 export interface N8NWorkflow {
@@ -29,6 +31,7 @@ export interface N8NWorkflow {
   instanceId?: string;
   webhookUrl?: string;
   settings?: Record<string, string | boolean | number>;
+  fromN8n?: boolean;
 }
 
 export interface AppSettings {
@@ -38,9 +41,18 @@ export interface AppSettings {
   n8nApiKey: string;
 }
 
+export interface SyncStatus {
+  evolution: SyncState;
+  evolutionError?: string;
+  evolutionCount?: number;
+  n8n: SyncState;
+  n8nError?: string;
+  n8nCount?: number;
+}
+
 interface AppContextType {
   settings: AppSettings;
-  updateSettings: (s: Partial<AppSettings>) => void;
+  updateSettings: (s: Partial<AppSettings>) => Promise<void>;
   instances: WhatsAppInstance[];
   addInstance: (instance: WhatsAppInstance) => void;
   updateInstance: (id: string, updates: Partial<WhatsAppInstance>) => void;
@@ -50,6 +62,9 @@ interface AppContextType {
   updateWorkflow: (id: string, updates: Partial<N8NWorkflow>) => void;
   removeWorkflow: (id: string) => void;
   isLoading: boolean;
+  syncStatus: SyncStatus;
+  fetchEvolutionInstances: (url?: string, key?: string) => Promise<void>;
+  fetchN8nWorkflows: (url?: string, key?: string) => Promise<void>;
 }
 
 const defaultSettings: AppSettings = {
@@ -58,6 +73,20 @@ const defaultSettings: AppSettings = {
   n8nUrl: "",
   n8nApiKey: "",
 };
+
+const defaultSyncStatus: SyncStatus = {
+  evolution: "idle",
+  n8n: "idle",
+};
+
+const BUILTIN_WORKFLOW_IDS = new Set([
+  "wf-group-mod",
+  "wf-auto-reply",
+  "wf-broadcast",
+  "wf-crm-sync",
+  "wf-ai-assistant",
+  "wf-lead-capture",
+]);
 
 const defaultWorkflows: N8NWorkflow[] = [
   {
@@ -141,6 +170,40 @@ const defaultWorkflows: N8NWorkflow[] = [
   },
 ];
 
+// Map Evolution API state to our ConnectionStatus
+function mapEvolutionState(state: string): ConnectionStatus {
+  switch (state) {
+    case "open":
+      return "connected";
+    case "connecting":
+      return "connecting";
+    default:
+      return "disconnected";
+  }
+}
+
+// Guess a category from n8n workflow name/tags
+function guessCategory(name: string, tags: string[]): string {
+  const lc = name.toLowerCase() + " " + tags.join(" ").toLowerCase();
+  if (lc.includes("group") || lc.includes("moder")) return "Moderation";
+  if (lc.includes("ai") || lc.includes("gpt") || lc.includes("openai") || lc.includes("claude")) return "AI";
+  if (lc.includes("crm") || lc.includes("hubspot") || lc.includes("salesforce")) return "Integration";
+  if (lc.includes("broadcast") || lc.includes("campaign") || lc.includes("market")) return "Marketing";
+  if (lc.includes("auto") || lc.includes("reply") || lc.includes("bot")) return "Automation";
+  return "n8n";
+}
+
+function guessIcon(category: string): string {
+  switch (category) {
+    case "Moderation": return "shield";
+    case "AI": return "cpu";
+    case "Integration": return "users";
+    case "Marketing": return "radio";
+    case "Automation": return "message-square";
+    default: return "git-branch";
+  }
+}
+
 const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -148,7 +211,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [instances, setInstances] = useState<WhatsAppInstance[]>([]);
   const [workflows, setWorkflows] = useState<N8NWorkflow[]>(defaultWorkflows);
   const [isLoading, setIsLoading] = useState(true);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(defaultSyncStatus);
 
+  // Load from AsyncStorage on mount
   useEffect(() => {
     const load = async () => {
       try {
@@ -160,7 +225,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (s) setSettings(JSON.parse(s));
         if (i) setInstances(JSON.parse(i));
         if (w) setWorkflows(JSON.parse(w));
-      } catch (e) {
+      } catch {
         // ignore
       } finally {
         setIsLoading(false);
@@ -170,12 +235,145 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateSettings = useCallback(async (updates: Partial<AppSettings>) => {
+    let next: AppSettings;
     setSettings((prev) => {
-      const next = { ...prev, ...updates };
+      next = { ...prev, ...updates };
       AsyncStorage.setItem("settings", JSON.stringify(next));
       return next;
     });
+    // Return a small delay so state is flushed before callers use it
+    await new Promise((r) => setTimeout(r, 50));
   }, []);
+
+  // Fetch WhatsApp instances from Evolution API
+  const fetchEvolutionInstances = useCallback(
+    async (urlOverride?: string, keyOverride?: string) => {
+      const url = (urlOverride ?? settings.evolutionApiUrl).replace(/\/$/, "");
+      const key = keyOverride ?? settings.evolutionApiKey;
+      if (!url || !key) return;
+
+      setSyncStatus((p) => ({ ...p, evolution: "loading", evolutionError: undefined }));
+      try {
+        const res = await fetch(`${url}/instance/fetchInstances`, {
+          headers: { apikey: key },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        // Evolution API returns an array of { instance: {...}, state: "open"|"close" }
+        // or just an array of instance objects depending on the version
+        const list: WhatsAppInstance[] = [];
+        const raw = Array.isArray(data) ? data : data?.data ?? [];
+
+        for (const item of raw) {
+          // Support both response shapes
+          const inst = item.instance ?? item;
+          const state = item.state ?? item.connectionStatus ?? inst.status ?? "close";
+          const name = inst.instanceName ?? inst.name ?? inst.id ?? "Unknown";
+          const id = inst.instanceName ?? inst.id ?? String(Math.random());
+
+          list.push({
+            id,
+            name,
+            instanceKey: id,
+            status: mapEvolutionState(String(state)),
+            phone: inst.number ?? inst.phoneNumber ?? undefined,
+            fromApi: true,
+          });
+        }
+
+        // Merge: keep manually added (non-API) instances, replace API ones
+        setInstances((prev) => {
+          const manual = prev.filter((i) => !i.fromApi);
+          const merged = [...manual, ...list];
+          AsyncStorage.setItem("instances", JSON.stringify(merged));
+          return merged;
+        });
+
+        setSyncStatus((p) => ({
+          ...p,
+          evolution: "success",
+          evolutionCount: list.length,
+          evolutionError: undefined,
+        }));
+      } catch (e: any) {
+        setSyncStatus((p) => ({
+          ...p,
+          evolution: "error",
+          evolutionError: e?.message ?? "Unknown error",
+        }));
+      }
+    },
+    [settings.evolutionApiUrl, settings.evolutionApiKey]
+  );
+
+  // Fetch workflows from n8n
+  const fetchN8nWorkflows = useCallback(
+    async (urlOverride?: string, keyOverride?: string) => {
+      const url = (urlOverride ?? settings.n8nUrl).replace(/\/$/, "");
+      const key = keyOverride ?? settings.n8nApiKey;
+      if (!url || !key) return;
+
+      setSyncStatus((p) => ({ ...p, n8n: "loading", n8nError: undefined }));
+      try {
+        const res = await fetch(`${url}/api/v1/workflows`, {
+          headers: { "X-N8N-API-KEY": key },
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        const raw = Array.isArray(data) ? data : data?.data ?? [];
+        const n8nWorkflows: N8NWorkflow[] = raw.map((wf: any) => {
+          const tags: string[] = (wf.tags ?? []).map((t: any) => t.name ?? String(t));
+          const category = guessCategory(wf.name ?? "", tags);
+          const icon = guessIcon(category);
+          // Try to find a webhook trigger node URL
+          let webhookUrl: string | undefined;
+          const nodes: any[] = wf.nodes ?? [];
+          const webhookNode = nodes.find(
+            (n: any) =>
+              n.type === "n8n-nodes-base.webhook" ||
+              n.type === "n8n-nodes-base.webhookTrigger"
+          );
+          if (webhookNode?.parameters?.path) {
+            webhookUrl = `${url}/webhook/${webhookNode.parameters.path}`;
+          }
+          return {
+            id: `n8n-${wf.id}`,
+            name: wf.name ?? "Untitled",
+            description: (wf.description ?? tags.join(", ")) || "Imported from n8n",
+            category,
+            icon,
+            active: wf.active ?? false,
+            webhookUrl,
+            fromN8n: true,
+          } satisfies N8NWorkflow;
+        });
+
+        // Merge: keep built-ins and manually created, replace n8n-imported ones
+        setWorkflows((prev) => {
+          const nonN8n = prev.filter((w) => !w.fromN8n);
+          const merged = [...nonN8n, ...n8nWorkflows];
+          AsyncStorage.setItem("workflows", JSON.stringify(merged));
+          return merged;
+        });
+
+        setSyncStatus((p) => ({
+          ...p,
+          n8n: "success",
+          n8nCount: n8nWorkflows.length,
+          n8nError: undefined,
+        }));
+      } catch (e: any) {
+        setSyncStatus((p) => ({
+          ...p,
+          n8n: "error",
+          n8nError: e?.message ?? "Unknown error",
+        }));
+      }
+    },
+    [settings.n8nUrl, settings.n8nApiKey]
+  );
 
   const addInstance = useCallback((instance: WhatsAppInstance) => {
     setInstances((prev) => {
@@ -239,6 +437,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updateWorkflow,
         removeWorkflow,
         isLoading,
+        syncStatus,
+        fetchEvolutionInstances,
+        fetchN8nWorkflows,
       }}
     >
       {children}

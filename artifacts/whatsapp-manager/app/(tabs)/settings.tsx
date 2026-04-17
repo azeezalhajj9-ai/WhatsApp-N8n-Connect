@@ -2,6 +2,7 @@ import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import React, { useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Platform,
   ScrollView,
@@ -68,58 +69,55 @@ function SettingField({ label, value, onChange, placeholder, secret, hint }: Fie
 export default function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { settings, updateSettings } = useApp();
+  const { settings, updateSettings, syncStatus, fetchEvolutionInstances, fetchN8nWorkflows } = useApp();
   const [local, setLocal] = useState({ ...settings });
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
+  const evolutionReady = !!(local.evolutionApiUrl && local.evolutionApiKey);
+  const n8nReady = !!(local.n8nUrl && local.n8nApiKey);
+
   const handleSave = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setSaving(true);
     await updateSettings(local);
     setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    setSaving(false);
+    setTimeout(() => setSaved(false), 3000);
+
+    // Auto-fetch after saving if credentials are present
+    const promises: Promise<void>[] = [];
+    if (local.evolutionApiUrl && local.evolutionApiKey) {
+      promises.push(fetchEvolutionInstances(local.evolutionApiUrl, local.evolutionApiKey));
+    }
+    if (local.n8nUrl && local.n8nApiKey) {
+      promises.push(fetchN8nWorkflows(local.n8nUrl, local.n8nApiKey));
+    }
+    await Promise.all(promises);
   };
 
-  const testEvolution = async () => {
-    if (!local.evolutionApiUrl || !local.evolutionApiKey) {
-      Alert.alert("Missing Config", "Please fill in the Evolution API URL and key.");
+  const handleSyncEvolution = async () => {
+    if (!evolutionReady) {
+      Alert.alert("Missing Config", "Fill in the Evolution API URL and key first.");
       return;
     }
-    try {
-      const base = local.evolutionApiUrl.replace(/\/$/, "");
-      const res = await fetch(`${base}/instance/fetchInstances`, {
-        headers: { apikey: local.evolutionApiKey },
-      });
-      if (res.ok) {
-        Alert.alert("Success", "Evolution API connection is working!");
-      } else {
-        Alert.alert("Error", `API responded with status ${res.status}`);
-      }
-    } catch (e) {
-      Alert.alert("Connection Failed", "Could not reach Evolution API. Check URL and key.");
-    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await fetchEvolutionInstances(local.evolutionApiUrl, local.evolutionApiKey);
   };
 
-  const testN8n = async () => {
-    if (!local.n8nUrl || !local.n8nApiKey) {
-      Alert.alert("Missing Config", "Please fill in the n8n URL and API key.");
+  const handleSyncN8n = async () => {
+    if (!n8nReady) {
+      Alert.alert("Missing Config", "Fill in the n8n URL and API key first.");
       return;
     }
-    try {
-      const base = local.n8nUrl.replace(/\/$/, "");
-      const res = await fetch(`${base}/api/v1/workflows`, {
-        headers: { "X-N8N-API-KEY": local.n8nApiKey },
-      });
-      if (res.ok) {
-        Alert.alert("Success", "n8n connection is working!");
-      } else {
-        Alert.alert("Error", `n8n responded with status ${res.status}`);
-      }
-    } catch (e) {
-      Alert.alert("Connection Failed", "Could not reach n8n. Check URL and key.");
-    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await fetchN8nWorkflows(local.n8nUrl, local.n8nApiKey);
   };
+
+  const evState = syncStatus.evolution;
+  const n8State = syncStatus.n8n;
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -134,24 +132,26 @@ export default function SettingsScreen() {
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Evolution API Section */}
+        {/* ── Evolution API ─────────────────────────── */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.sectionHeader}>
             <View style={[styles.sectionIcon, { backgroundColor: `${colors.primary}22` }]}>
               <Feather name="zap" size={18} color={colors.primary} />
             </View>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Evolution API</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Evolution API</Text>
+              <Text style={[styles.sectionDesc, { color: colors.mutedForeground }]}>
+                Connect to manage WhatsApp instances.
+              </Text>
+            </View>
           </View>
-          <Text style={[styles.sectionDesc, { color: colors.mutedForeground }]}>
-            Connect to your Evolution API instance to manage WhatsApp connections.
-          </Text>
 
           <SettingField
             label="API URL"
             value={local.evolutionApiUrl}
             onChange={(v) => setLocal((p) => ({ ...p, evolutionApiUrl: v }))}
             placeholder="https://your-evolution-api.com"
-            hint="The base URL of your Evolution API server"
+            hint="Base URL of your Evolution API server"
           />
           <SettingField
             label="API Key"
@@ -161,33 +161,56 @@ export default function SettingsScreen() {
             secret
           />
 
+          {/* Sync status banner */}
+          {evState !== "idle" && (
+            <SyncBanner
+              state={evState}
+              loadingText="Fetching instances..."
+              successText={`${syncStatus.evolutionCount ?? 0} instance${(syncStatus.evolutionCount ?? 0) !== 1 ? "s" : ""} fetched`}
+              errorText={syncStatus.evolutionError}
+              colors={colors}
+            />
+          )}
+
           <TouchableOpacity
-            style={[styles.testBtn, { borderColor: colors.primary }]}
-            onPress={testEvolution}
+            style={[
+              styles.actionBtn,
+              { borderColor: colors.primary, opacity: evolutionReady ? 1 : 0.45 },
+            ]}
+            onPress={handleSyncEvolution}
+            disabled={evState === "loading"}
           >
-            <Feather name="activity" size={14} color={colors.primary} />
-            <Text style={[styles.testBtnText, { color: colors.primary }]}>Test Connection</Text>
+            {evState === "loading" ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Feather name="refresh-cw" size={14} color={colors.primary} />
+            )}
+            <Text style={[styles.actionBtnText, { color: colors.primary }]}>
+              {evState === "loading" ? "Fetching..." : "Fetch Instances"}
+            </Text>
           </TouchableOpacity>
         </View>
 
-        {/* n8n Section */}
+        {/* ── n8n ───────────────────────────────────── */}
         <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <View style={styles.sectionHeader}>
             <View style={[styles.sectionIcon, { backgroundColor: `${colors.info}22` }]}>
               <Feather name="git-branch" size={18} color={colors.info} />
             </View>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>n8n Workflows</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>n8n Workflows</Text>
+              <Text style={[styles.sectionDesc, { color: colors.mutedForeground }]}>
+                Import workflows from your n8n instance.
+              </Text>
+            </View>
           </View>
-          <Text style={[styles.sectionDesc, { color: colors.mutedForeground }]}>
-            Connect to your n8n instance to trigger and manage automation workflows.
-          </Text>
 
           <SettingField
             label="n8n URL"
             value={local.n8nUrl}
             onChange={(v) => setLocal((p) => ({ ...p, n8nUrl: v }))}
             placeholder="https://your-n8n.com"
-            hint="The base URL of your n8n instance"
+            hint="Base URL of your n8n instance"
           />
           <SettingField
             label="n8n API Key"
@@ -197,26 +220,54 @@ export default function SettingsScreen() {
             secret
           />
 
+          {n8State !== "idle" && (
+            <SyncBanner
+              state={n8State}
+              loadingText="Fetching workflows..."
+              successText={`${syncStatus.n8nCount ?? 0} workflow${(syncStatus.n8nCount ?? 0) !== 1 ? "s" : ""} imported`}
+              errorText={syncStatus.n8nError}
+              colors={colors}
+            />
+          )}
+
           <TouchableOpacity
-            style={[styles.testBtn, { borderColor: colors.info }]}
-            onPress={testN8n}
+            style={[
+              styles.actionBtn,
+              { borderColor: colors.info, opacity: n8nReady ? 1 : 0.45 },
+            ]}
+            onPress={handleSyncN8n}
+            disabled={n8State === "loading"}
           >
-            <Feather name="activity" size={14} color={colors.info} />
-            <Text style={[styles.testBtnText, { color: colors.info }]}>Test Connection</Text>
+            {n8State === "loading" ? (
+              <ActivityIndicator size="small" color={colors.info} />
+            ) : (
+              <Feather name="refresh-cw" size={14} color={colors.info} />
+            )}
+            <Text style={[styles.actionBtnText, { color: colors.info }]}>
+              {n8State === "loading" ? "Fetching..." : "Fetch Workflows"}
+            </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Save Button */}
+        {/* ── Save ─────────────────────────────────── */}
         <TouchableOpacity
           style={[
             styles.saveBtn,
-            { backgroundColor: saved ? colors.success : colors.primary },
+            {
+              backgroundColor: saved ? colors.success : colors.primary,
+              opacity: saving ? 0.7 : 1,
+            },
           ]}
           onPress={handleSave}
+          disabled={saving}
         >
-          <Feather name={saved ? "check" : "save"} size={18} color={colors.primaryForeground} />
+          {saving ? (
+            <ActivityIndicator size="small" color={colors.primaryForeground} />
+          ) : (
+            <Feather name={saved ? "check" : "save"} size={18} color={colors.primaryForeground} />
+          )}
           <Text style={[styles.saveBtnText, { color: colors.primaryForeground }]}>
-            {saved ? "Saved!" : "Save Settings"}
+            {saving ? "Saving..." : saved ? "Saved & Synced!" : "Save & Sync"}
           </Text>
         </TouchableOpacity>
       </ScrollView>
@@ -224,10 +275,50 @@ export default function SettingsScreen() {
   );
 }
 
+function SyncBanner({
+  state,
+  loadingText,
+  successText,
+  errorText,
+  colors,
+}: {
+  state: string;
+  loadingText: string;
+  successText: string;
+  errorText?: string;
+  colors: any;
+}) {
+  if (state === "loading") {
+    return (
+      <View style={[styles.banner, { backgroundColor: `${colors.info}18`, borderColor: `${colors.info}40` }]}>
+        <ActivityIndicator size="small" color={colors.info} />
+        <Text style={[styles.bannerText, { color: colors.info }]}>{loadingText}</Text>
+      </View>
+    );
+  }
+  if (state === "success") {
+    return (
+      <View style={[styles.banner, { backgroundColor: `${colors.success}18`, borderColor: `${colors.success}40` }]}>
+        <Feather name="check-circle" size={14} color={colors.success} />
+        <Text style={[styles.bannerText, { color: colors.success }]}>{successText}</Text>
+      </View>
+    );
+  }
+  if (state === "error") {
+    return (
+      <View style={[styles.banner, { backgroundColor: `${colors.destructive}15`, borderColor: `${colors.destructive}40` }]}>
+        <Feather name="alert-circle" size={14} color={colors.destructive} />
+        <Text style={[styles.bannerText, { color: colors.destructive }]} numberOfLines={2}>
+          {errorText ?? "Connection failed"}
+        </Text>
+      </View>
+    );
+  }
+  return null;
+}
+
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
+  root: { flex: 1 },
   header: {
     paddingHorizontal: 20,
     paddingBottom: 16,
@@ -248,7 +339,7 @@ const styles = StyleSheet.create({
   },
   sectionHeader: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: 10,
   },
   sectionIcon: {
@@ -257,6 +348,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
+    marginTop: 2,
   },
   sectionTitle: {
     fontSize: 17,
@@ -265,12 +357,10 @@ const styles = StyleSheet.create({
   sectionDesc: {
     fontSize: 13,
     fontFamily: "Inter_400Regular",
-    lineHeight: 19,
-    marginTop: -6,
+    lineHeight: 18,
+    marginTop: 2,
   },
-  fieldWrap: {
-    gap: 6,
-  },
+  fieldWrap: { gap: 6 },
   label: {
     fontSize: 12,
     fontFamily: "Inter_500Medium",
@@ -300,7 +390,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: "Inter_400Regular",
   },
-  testBtn: {
+  banner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  bannerText: {
+    fontSize: 13,
+    fontFamily: "Inter_500Medium",
+    flex: 1,
+  },
+  actionBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -309,9 +412,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     alignSelf: "flex-start",
-    marginTop: 2,
   },
-  testBtnText: {
+  actionBtnText: {
     fontSize: 14,
     fontFamily: "Inter_500Medium",
   },
