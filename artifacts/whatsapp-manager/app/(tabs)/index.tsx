@@ -4,6 +4,7 @@ import { router } from "expo-router";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   RefreshControl,
   ScrollView,
@@ -20,6 +21,16 @@ import { QRModal } from "@/components/QRModal";
 import { useApp, type WhatsAppInstance } from "@/context/AppContext";
 import { useColors } from "@/hooks/useColors";
 
+/** Slugify a display name for use as an Evolution API instance name */
+function toInstanceKey(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9-_]/g, "")
+    .slice(0, 40);
+}
+
 export default function HomeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -35,10 +46,11 @@ export default function HomeScreen() {
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKey, setNewKey] = useState("");
+  const [creating, setCreating] = useState(false);
 
-  // Detail sheet — shown when tapping any instance (connected or not)
+  // Detail sheet — always shown on card tap
   const [detailTarget, setDetailTarget] = useState<WhatsAppInstance | null>(null);
-  // QR modal — shown only for instances that need pairing
+  // QR modal — for pairing
   const [qrTarget, setQrTarget] = useState<WhatsAppInstance | null>(null);
 
   const [refreshing, setRefreshing] = useState(false);
@@ -54,40 +66,99 @@ export default function HomeScreen() {
     setRefreshing(false);
   };
 
-  /** Tapping an instance always opens the detail sheet first */
   const handleCardPress = (inst: WhatsAppInstance) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setDetailTarget(inst);
   };
 
-  /** Called from the detail sheet when user wants to connect */
   const handleOpenQR = (inst: WhatsAppInstance) => {
     if (!settings.evolutionApiUrl) {
-      router.push("/(tabs)/settings");
+      Alert.alert(
+        "Setup Required",
+        "Configure your Evolution API URL and key in Settings first.",
+        [
+          { text: "Go to Settings", onPress: () => router.push("/(tabs)/settings") },
+          { text: "Cancel", style: "cancel" },
+        ]
+      );
       return;
     }
-    // Mark as connecting (only if not already connected)
     if (inst.status !== "connected") {
       updateInstance(inst.id, { status: "connecting" });
     }
     setQrTarget(inst);
   };
 
-  const handleAddInstance = () => {
-    if (!newName.trim()) return;
+  /**
+   * Create instance locally (and optionally on Evolution API).
+   * If Evolution API is configured the QR modal will handle creation
+   * automatically on first connect — so we just save locally here.
+   */
+  const handleAddInstance = async () => {
+    const displayName = newName.trim();
+    if (!displayName) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const id =
-      newKey.trim() ||
-      newName.trim().toLowerCase().replace(/\s+/g, "-") + "-" + Date.now();
-    addInstance({
-      id,
-      name: newName.trim(),
-      instanceKey: id,
+
+    // Instance key = API name. Use custom key if given, else derive from name.
+    const instanceKey = newKey.trim()
+      ? newKey.trim()
+      : toInstanceKey(displayName);
+
+    // Avoid duplicate keys
+    if (instances.some((i) => i.instanceKey === instanceKey)) {
+      Alert.alert(
+        "Duplicate Key",
+        `An instance with key "${instanceKey}" already exists. Use a different name or key.`
+      );
+      return;
+    }
+
+    const newInst: WhatsAppInstance = {
+      id: instanceKey,
+      name: displayName,
+      instanceKey,
       status: "disconnected",
-    });
+    };
+
+    setCreating(true);
+
+    // If Evolution API is configured, try to pre-create on the API
+    if (isEvolutionConfigured) {
+      try {
+        const base = settings.evolutionApiUrl.replace(/\/$/, "");
+        const res = await fetch(`${base}/instance/create`, {
+          method: "POST",
+          headers: {
+            apikey: settings.evolutionApiKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            instanceName: instanceKey,
+            qrcode: false,           // we'll get QR via the connect flow
+            integration: "WHATSAPP-BAILEYS",
+          }),
+        });
+
+        if (res.ok) {
+          // Instance created on API — mark fromApi so it syncs on refresh
+          newInst.fromApi = true;
+        }
+        // If create fails (e.g. already exists), we still continue locally
+      } catch {
+        // Network error — continue locally
+      }
+    }
+
+    addInstance(newInst);
     setNewName("");
     setNewKey("");
     setShowAdd(false);
+    setCreating(false);
+
+    // Immediately prompt to connect via QR
+    setTimeout(() => {
+      setQrTarget(newInst);
+    }, 400);
   };
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -118,7 +189,13 @@ export default function HomeScreen() {
           )}
           <TouchableOpacity
             style={[styles.addBtn, { backgroundColor: colors.primary }]}
-            onPress={() => setShowAdd((v) => !v)}
+            onPress={() => {
+              setShowAdd((v) => !v);
+              if (showAdd) {
+                setNewName("");
+                setNewKey("");
+              }
+            }}
           >
             <Feather name={showAdd ? "x" : "plus"} size={20} color={colors.primaryForeground} />
           </TouchableOpacity>
@@ -143,45 +220,88 @@ export default function HomeScreen() {
         </View>
       )}
 
-      {/* Add Instance Form */}
+      {/* Add Instance form */}
       {showAdd && (
         <View style={[styles.addCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.addTitle, { color: colors.foreground }]}>New Instance</Text>
-          <TextInput
-            style={[
-              styles.input,
-              { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
-            ]}
-            placeholder="Instance name (e.g. Sales Bot)"
-            placeholderTextColor={colors.mutedForeground}
-            value={newName}
-            onChangeText={setNewName}
-            autoFocus
-          />
-          <TextInput
-            style={[
-              styles.input,
-              { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
-            ]}
-            placeholder="Instance key / name on Evolution API (optional)"
-            placeholderTextColor={colors.mutedForeground}
-            value={newKey}
-            onChangeText={setNewKey}
-            autoCapitalize="none"
-          />
+
+          <View style={styles.fieldWrap}>
+            <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+              Display name
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
+              ]}
+              placeholder="e.g. Sales Bot"
+              placeholderTextColor={colors.mutedForeground}
+              value={newName}
+              onChangeText={setNewName}
+              autoFocus
+            />
+          </View>
+
+          <View style={styles.fieldWrap}>
+            <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>
+              Instance key{" "}
+              <Text style={{ fontFamily: "Inter_400Regular", fontSize: 11 }}>
+                (optional — auto-generated if blank)
+              </Text>
+            </Text>
+            <TextInput
+              style={[
+                styles.input,
+                { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
+              ]}
+              placeholder={newName ? toInstanceKey(newName) : "sales-bot"}
+              placeholderTextColor={colors.mutedForeground}
+              value={newKey}
+              onChangeText={setNewKey}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <Text style={[styles.fieldHint, { color: colors.mutedForeground }]}>
+              Must match the instance name on your Evolution API server.
+            </Text>
+          </View>
+
+          {isEvolutionConfigured && (
+            <View
+              style={[
+                styles.infoBanner,
+                { backgroundColor: `${colors.info}15`, borderColor: `${colors.info}30` },
+              ]}
+            >
+              <Feather name="zap" size={13} color={colors.info} />
+              <Text style={[styles.infoBannerText, { color: colors.info }]}>
+                Evolution API is configured. The instance will be created on your server
+                and the QR code will open automatically.
+              </Text>
+            </View>
+          )}
+
           <TouchableOpacity
-            style={[styles.createBtn, { backgroundColor: colors.primary, opacity: newName.trim() ? 1 : 0.5 }]}
+            style={[
+              styles.createBtn,
+              { backgroundColor: colors.primary, opacity: newName.trim() && !creating ? 1 : 0.5 },
+            ]}
             onPress={handleAddInstance}
-            disabled={!newName.trim()}
+            disabled={!newName.trim() || creating}
           >
+            {creating ? (
+              <ActivityIndicator size="small" color={colors.primaryForeground} />
+            ) : (
+              <Feather name="plus" size={16} color={colors.primaryForeground} />
+            )}
             <Text style={[styles.createBtnText, { color: colors.primaryForeground }]}>
-              Create Instance
+              {creating ? "Creating..." : "Create & Connect"}
             </Text>
           </TouchableOpacity>
         </View>
       )}
 
-      {/* Instance List */}
+      {/* Instance list */}
       <ScrollView
         style={styles.list}
         contentContainerStyle={[
@@ -205,26 +325,46 @@ export default function HomeScreen() {
             <View style={[styles.emptyIcon, { backgroundColor: `${colors.primary}15` }]}>
               <Feather name="smartphone" size={36} color={colors.primary} />
             </View>
-            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No instances yet</Text>
+            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+              No instances yet
+            </Text>
             <Text style={[styles.emptyHint, { color: colors.mutedForeground }]}>
               {isEvolutionConfigured
-                ? "Pull down to sync from Evolution API, or tap + to add manually."
-                : "Configure your Evolution API in Settings to auto-import instances, or tap + to add manually."}
+                ? "Pull down to sync from Evolution API, or tap + to create a new instance."
+                : "Configure your Evolution API in Settings, or tap + to add an instance manually."}
             </Text>
-            {isEvolutionConfigured && (
+            <View style={styles.emptyActions}>
               <TouchableOpacity
                 style={[
-                  styles.syncBtn,
-                  { backgroundColor: `${colors.primary}18`, borderColor: `${colors.primary}44` },
+                  styles.emptyBtn,
+                  { backgroundColor: colors.primary },
                 ]}
-                onPress={handleRefresh}
+                onPress={() => setShowAdd(true)}
               >
-                <Feather name="refresh-cw" size={15} color={colors.primary} />
-                <Text style={[styles.syncBtnText, { color: colors.primary }]}>
-                  Sync from Evolution API
+                <Feather name="plus" size={15} color={colors.primaryForeground} />
+                <Text style={[styles.emptyBtnText, { color: colors.primaryForeground }]}>
+                  Create Instance
                 </Text>
               </TouchableOpacity>
-            )}
+              {isEvolutionConfigured && (
+                <TouchableOpacity
+                  style={[
+                    styles.emptyBtn,
+                    {
+                      backgroundColor: `${colors.primary}18`,
+                      borderWidth: 1,
+                      borderColor: `${colors.primary}44`,
+                    },
+                  ]}
+                  onPress={handleRefresh}
+                >
+                  <Feather name="refresh-cw" size={15} color={colors.primary} />
+                  <Text style={[styles.emptyBtnText, { color: colors.primary }]}>
+                    Sync from API
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         ) : (
           instances.map((inst) => (
@@ -232,15 +372,12 @@ export default function HomeScreen() {
               key={inst.id}
               instance={inst}
               onPress={() => handleCardPress(inst)}
-              onDelete={() => {
-                /* delete handled inside detail modal */
-              }}
             />
           ))
         )}
       </ScrollView>
 
-      {/* Detail sheet — always opens first on card tap */}
+      {/* Detail sheet */}
       {detailTarget && (
         <InstanceDetailModal
           visible={!!detailTarget}
@@ -254,7 +391,7 @@ export default function HomeScreen() {
         />
       )}
 
-      {/* QR pairing modal */}
+      {/* QR modal */}
       {qrTarget && (
         <QRModal
           visible={!!qrTarget}
@@ -262,7 +399,6 @@ export default function HomeScreen() {
           instanceKey={qrTarget.instanceKey}
           instanceName={qrTarget.name}
           onClose={() => {
-            // If still in connecting state (user closed without scanning), revert
             const current = instances.find((i) => i.id === qrTarget?.id);
             if (current?.status === "connecting" || current?.status === "qr_ready") {
               updateInstance(qrTarget.id, { status: "disconnected" });
@@ -331,15 +467,21 @@ const styles = StyleSheet.create({
   addCard: {
     marginHorizontal: 20,
     marginBottom: 12,
-    padding: 16,
-    borderRadius: 14,
+    padding: 18,
+    borderRadius: 16,
     borderWidth: 1,
-    gap: 10,
+    gap: 14,
   },
   addTitle: {
-    fontSize: 15,
+    fontSize: 16,
     fontFamily: "Inter_600SemiBold",
-    marginBottom: 2,
+  },
+  fieldWrap: { gap: 6 },
+  fieldLabel: {
+    fontSize: 12,
+    fontFamily: "Inter_500Medium",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
   },
   input: {
     borderWidth: 1,
@@ -349,10 +491,32 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: "Inter_400Regular",
   },
-  createBtn: {
+  fieldHint: {
+    fontSize: 12,
+    fontFamily: "Inter_400Regular",
+    lineHeight: 16,
+  },
+  infoBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    padding: 12,
     borderRadius: 10,
-    paddingVertical: 13,
+    borderWidth: 1,
+  },
+  infoBannerText: {
+    fontSize: 13,
+    fontFamily: "Inter_400Regular",
+    flex: 1,
+    lineHeight: 18,
+  },
+  createBtn: {
+    flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    borderRadius: 12,
+    paddingVertical: 14,
     marginTop: 2,
   },
   createBtnText: {
@@ -387,17 +551,22 @@ const styles = StyleSheet.create({
     textAlign: "center",
     lineHeight: 21,
   },
-  syncBtn: {
+  emptyActions: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 4,
+    flexWrap: "wrap",
+    justifyContent: "center",
+  },
+  emptyBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingVertical: 12,
     borderRadius: 12,
-    borderWidth: 1,
-    marginTop: 4,
   },
-  syncBtnText: {
+  emptyBtnText: {
     fontSize: 14,
     fontFamily: "Inter_500Medium",
   },
