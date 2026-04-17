@@ -1,5 +1,4 @@
 import { Feather } from "@expo/vector-icons";
-import * as Haptics from "expo-haptics";
 import React from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useColors } from "@/hooks/useColors";
@@ -9,16 +8,13 @@ import { StatusBadge } from "./StatusBadge";
 interface Props {
   instance: WhatsAppInstance;
   onPress: () => void;
-  onDelete: () => void;
+  /** kept for API compatibility but no longer renders a trash button — deletion is in the detail sheet */
+  onDelete?: () => void;
 }
 
-export function InstanceCard({ instance, onPress, onDelete }: Props) {
+export function InstanceCard({ instance, onPress }: Props) {
   const colors = useColors();
-
-  const handleDelete = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    onDelete();
-  };
+  const isConnected = instance.status === "connected";
 
   return (
     <TouchableOpacity
@@ -26,27 +22,41 @@ export function InstanceCard({ instance, onPress, onDelete }: Props) {
       onPress={onPress}
       activeOpacity={0.75}
     >
-      <View style={[styles.avatar, { backgroundColor: `${colors.primary}22` }]}>
-        <Feather name="smartphone" size={22} color={colors.primary} />
+      {/* Avatar */}
+      <View
+        style={[
+          styles.avatar,
+          {
+            backgroundColor: isConnected
+              ? `${colors.primary}22`
+              : `${colors.mutedForeground}18`,
+          },
+        ]}
+      >
+        <Feather
+          name="smartphone"
+          size={22}
+          color={isConnected ? colors.primary : colors.mutedForeground}
+        />
       </View>
+
+      {/* Info */}
       <View style={styles.info}>
         <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
           {instance.name}
         </Text>
         {instance.phone ? (
-          <Text style={[styles.phone, { color: colors.mutedForeground }]}>{instance.phone}</Text>
+          <Text style={[styles.phone, { color: colors.mutedForeground }]}>
+            {instance.phone}
+          </Text>
         ) : null}
         <View style={styles.statusRow}>
           <StatusBadge status={instance.status} small />
         </View>
       </View>
-      <TouchableOpacity
-        style={[styles.deleteBtn, { backgroundColor: `${colors.destructive}15` }]}
-        onPress={handleDelete}
-        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-      >
-        <Feather name="trash-2" size={16} color={colors.destructive} />
-      </TouchableOpacity>
+
+      {/* Chevron — signals "tap for details" */}
+      <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
     </TouchableOpacity>
   );
 }
@@ -82,12 +92,5 @@ const styles = StyleSheet.create({
   },
   statusRow: {
     marginTop: 2,
-  },
-  deleteBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: "center",
-    justifyContent: "center",
   },
 });

@@ -4,7 +4,6 @@ import { router } from "expo-router";
 import React, { useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Platform,
   RefreshControl,
   ScrollView,
@@ -16,8 +15,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { InstanceCard } from "@/components/InstanceCard";
+import { InstanceDetailModal } from "@/components/InstanceDetailModal";
 import { QRModal } from "@/components/QRModal";
-import { useApp } from "@/context/AppContext";
+import { useApp, type WhatsAppInstance } from "@/context/AppContext";
 import { useColors } from "@/hooks/useColors";
 
 export default function HomeScreen() {
@@ -26,16 +26,21 @@ export default function HomeScreen() {
   const {
     instances,
     addInstance,
-    removeInstance,
     updateInstance,
     settings,
     syncStatus,
     fetchEvolutionInstances,
   } = useApp();
+
   const [showAdd, setShowAdd] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKey, setNewKey] = useState("");
-  const [qrModal, setQrModal] = useState<{ id: string; name: string } | null>(null);
+
+  // Detail sheet — shown when tapping any instance (connected or not)
+  const [detailTarget, setDetailTarget] = useState<WhatsAppInstance | null>(null);
+  // QR modal — shown only for instances that need pairing
+  const [qrTarget, setQrTarget] = useState<WhatsAppInstance | null>(null);
+
   const [refreshing, setRefreshing] = useState(false);
 
   const connectedCount = instances.filter((i) => i.status === "connected").length;
@@ -47,6 +52,25 @@ export default function HomeScreen() {
     setRefreshing(true);
     await fetchEvolutionInstances();
     setRefreshing(false);
+  };
+
+  /** Tapping an instance always opens the detail sheet first */
+  const handleCardPress = (inst: WhatsAppInstance) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setDetailTarget(inst);
+  };
+
+  /** Called from the detail sheet when user wants to connect */
+  const handleOpenQR = (inst: WhatsAppInstance) => {
+    if (!settings.evolutionApiUrl) {
+      router.push("/(tabs)/settings");
+      return;
+    }
+    // Mark as connecting (only if not already connected)
+    if (inst.status !== "connected") {
+      updateInstance(inst.id, { status: "connecting" });
+    }
+    setQrTarget(inst);
   };
 
   const handleAddInstance = () => {
@@ -64,36 +88,6 @@ export default function HomeScreen() {
     setNewName("");
     setNewKey("");
     setShowAdd(false);
-  };
-
-  const handleConnect = (id: string, name: string) => {
-    if (!settings.evolutionApiUrl) {
-      Alert.alert(
-        "Setup Required",
-        "Configure your Evolution API URL in Settings before connecting.",
-        [
-          { text: "Go to Settings", onPress: () => router.push("/(tabs)/settings") },
-          { text: "Cancel", style: "cancel" },
-        ]
-      );
-      return;
-    }
-    updateInstance(id, { status: "connecting" });
-    setQrModal({ id, name });
-  };
-
-  const handleDelete = (id: string, name: string) => {
-    Alert.alert("Remove Instance", `Remove "${name}"?`, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Remove",
-        style: "destructive",
-        onPress: () => {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-          removeInstance(id);
-        },
-      },
-    ]);
   };
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
@@ -126,11 +120,7 @@ export default function HomeScreen() {
             style={[styles.addBtn, { backgroundColor: colors.primary }]}
             onPress={() => setShowAdd((v) => !v)}
           >
-            <Feather
-              name={showAdd ? "x" : "plus"}
-              size={20}
-              color={colors.primaryForeground}
-            />
+            <Feather name={showAdd ? "x" : "plus"} size={20} color={colors.primaryForeground} />
           </TouchableOpacity>
         </View>
       </View>
@@ -140,7 +130,7 @@ export default function HomeScreen() {
         <View style={[styles.strip, { backgroundColor: `${colors.success}18` }]}>
           <Feather name="check-circle" size={13} color={colors.success} />
           <Text style={[styles.stripText, { color: colors.success }]}>
-            {syncStatus.evolutionCount} instance{syncStatus.evolutionCount !== 1 ? "s" : ""} synced from Evolution API
+            {syncStatus.evolutionCount} instance{syncStatus.evolutionCount !== 1 ? "s" : ""} synced
           </Text>
         </View>
       )}
@@ -158,7 +148,10 @@ export default function HomeScreen() {
         <View style={[styles.addCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.addTitle, { color: colors.foreground }]}>New Instance</Text>
           <TextInput
-            style={[styles.input, { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border }]}
+            style={[
+              styles.input,
+              { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
+            ]}
             placeholder="Instance name (e.g. Sales Bot)"
             placeholderTextColor={colors.mutedForeground}
             value={newName}
@@ -166,8 +159,11 @@ export default function HomeScreen() {
             autoFocus
           />
           <TextInput
-            style={[styles.input, { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border }]}
-            placeholder="Instance key (optional)"
+            style={[
+              styles.input,
+              { backgroundColor: colors.input, color: colors.foreground, borderColor: colors.border },
+            ]}
+            placeholder="Instance key / name on Evolution API (optional)"
             placeholderTextColor={colors.mutedForeground}
             value={newKey}
             onChangeText={setNewKey}
@@ -217,11 +213,16 @@ export default function HomeScreen() {
             </Text>
             {isEvolutionConfigured && (
               <TouchableOpacity
-                style={[styles.syncBtn, { backgroundColor: `${colors.primary}18`, borderColor: `${colors.primary}44` }]}
+                style={[
+                  styles.syncBtn,
+                  { backgroundColor: `${colors.primary}18`, borderColor: `${colors.primary}44` },
+                ]}
                 onPress={handleRefresh}
               >
                 <Feather name="refresh-cw" size={15} color={colors.primary} />
-                <Text style={[styles.syncBtnText, { color: colors.primary }]}>Sync from Evolution API</Text>
+                <Text style={[styles.syncBtnText, { color: colors.primary }]}>
+                  Sync from Evolution API
+                </Text>
               </TouchableOpacity>
             )}
           </View>
@@ -230,27 +231,47 @@ export default function HomeScreen() {
             <InstanceCard
               key={inst.id}
               instance={inst}
-              onPress={() => handleConnect(inst.id, inst.name)}
-              onDelete={() => handleDelete(inst.id, inst.name)}
+              onPress={() => handleCardPress(inst)}
+              onDelete={() => {
+                /* delete handled inside detail modal */
+              }}
             />
           ))
         )}
       </ScrollView>
 
-      {/* QR Modal */}
-      {qrModal && (
-        <QRModal
-          visible={!!qrModal}
-          instanceId={qrModal.id}
-          instanceName={qrModal.name}
-          onClose={() => {
-            const inst = instances.find((i) => i.id === qrModal?.id);
-            if (inst && inst.status === "connecting") {
-              updateInstance(qrModal.id, { status: "disconnected" });
-            }
-            setQrModal(null);
+      {/* Detail sheet — always opens first on card tap */}
+      {detailTarget && (
+        <InstanceDetailModal
+          visible={!!detailTarget}
+          instance={detailTarget}
+          onClose={() => setDetailTarget(null)}
+          onRequestQR={() => {
+            const inst = instances.find((i) => i.id === detailTarget?.id) ?? detailTarget;
+            setDetailTarget(null);
+            setTimeout(() => handleOpenQR(inst), 350);
           }}
-          onConnected={() => {}}
+        />
+      )}
+
+      {/* QR pairing modal */}
+      {qrTarget && (
+        <QRModal
+          visible={!!qrTarget}
+          instanceId={qrTarget.id}
+          instanceKey={qrTarget.instanceKey}
+          instanceName={qrTarget.name}
+          onClose={() => {
+            // If still in connecting state (user closed without scanning), revert
+            const current = instances.find((i) => i.id === qrTarget?.id);
+            if (current?.status === "connecting" || current?.status === "qr_ready") {
+              updateInstance(qrTarget.id, { status: "disconnected" });
+            }
+            setQrTarget(null);
+          }}
+          onConnected={() => {
+            setQrTarget(null);
+          }}
         />
       )}
     </View>

@@ -1,7 +1,8 @@
 import { Feather } from "@expo/vector-icons";
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Image,
   Modal,
   Platform,
   StyleSheet,
@@ -10,162 +11,299 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useColors } from "@/hooks/useColors";
 import { useApp } from "@/context/AppContext";
+import { useColors } from "@/hooks/useColors";
 
 interface Props {
   visible: boolean;
-  instanceId: string;
+  instanceId: string;      // local app id
+  instanceKey: string;     // Evolution API instance name / key
   instanceName: string;
   onClose: () => void;
   onConnected: () => void;
 }
 
-export function QRModal({ visible, instanceId, instanceName, onClose, onConnected }: Props) {
+type ModalStatus = "loading" | "qr" | "connected" | "already_connected" | "error";
+
+/** Pull the base64 QR image out of various Evolution API response shapes */
+function extractQR(data: any): string | null {
+  if (!data) return null;
+  // Shape 1: { base64: "data:image/png;base64,..." }
+  if (typeof data.base64 === "string") return data.base64;
+  // Shape 2: { qrcode: { base64: "..." } }
+  if (typeof data.qrcode?.base64 === "string") return data.qrcode.base64;
+  // Shape 3: { code: "..." } — raw QR string, not image
+  return null;
+}
+
+/** Check if the API says this instance is already connected */
+function isAlreadyConnected(data: any): boolean {
+  const state =
+    data?.instance?.state ??
+    data?.state ??
+    data?.connectionStatus ??
+    data?.instance?.connectionStatus;
+  return state === "open" || state === "connected";
+}
+
+export function QRModal({
+  visible,
+  instanceId,
+  instanceKey,
+  instanceName,
+  onClose,
+  onConnected,
+}: Props) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { settings, updateInstance } = useApp();
   const [qrData, setQrData] = useState<string | null>(null);
-  const [status, setStatus] = useState<"loading" | "qr" | "connected" | "error">("loading");
+  const [status, setStatus] = useState<ModalStatus>("loading");
   const [errorMsg, setErrorMsg] = useState("");
-  const [polling, setPolling] = useState(false);
+  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  const stopPolling = useCallback(() => {
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+      pollingRef.current = null;
+    }
+  }, []);
+
+  const checkConnectionState = useCallback(async (): Promise<boolean> => {
+    if (!settings.evolutionApiUrl || !settings.evolutionApiKey) return false;
+    try {
+      const base = settings.evolutionApiUrl.replace(/\/$/, "");
+      const res = await fetch(`${base}/instance/connectionState/${instanceKey}`, {
+        headers: { apikey: settings.evolutionApiKey },
+      });
+      if (!res.ok) return false;
+      const data = await res.json();
+      const state =
+        data?.instance?.state ??
+        data?.state ??
+        data?.connectionStatus ??
+        data?.instance?.connectionStatus;
+      return state === "open" || state === "connected";
+    } catch {
+      return false;
+    }
+  }, [settings, instanceKey]);
+
+  const handleConnected = useCallback(() => {
+    stopPolling();
+    setStatus("connected");
+    updateInstance(instanceId, {
+      status: "connected",
+      lastConnected: new Date().toISOString(),
+    });
+    setTimeout(() => {
+      onConnected();
+      onClose();
+    }, 1800);
+  }, [instanceId, onConnected, onClose, stopPolling, updateInstance]);
+
+  const startPolling = useCallback(() => {
+    stopPolling();
+    pollingRef.current = setInterval(async () => {
+      const connected = await checkConnectionState();
+      if (connected) handleConnected();
+    }, 3000);
+  }, [checkConnectionState, handleConnected, stopPolling]);
+
+  const fetchQR = useCallback(async () => {
+    if (!settings.evolutionApiUrl || !settings.evolutionApiKey) {
+      setStatus("error");
+      setErrorMsg("Configure the Evolution API URL and key in Settings first.");
+      return;
+    }
+
+    stopPolling();
+    setStatus("loading");
+    setQrData(null);
+    setErrorMsg("");
+
+    try {
+      const base = settings.evolutionApiUrl.replace(/\/$/, "");
+      const headers = { apikey: settings.evolutionApiKey };
+
+      // First check if already connected
+      const alreadyConnected = await checkConnectionState();
+      if (alreadyConnected) {
+        setStatus("already_connected");
+        updateInstance(instanceId, { status: "connected" });
+        return;
+      }
+
+      // Request QR code
+      const res = await fetch(`${base}/instance/connect/${instanceKey}`, { headers });
+      const data = await res.json();
+
+      // Check if the API returned "already connected" instead of QR
+      if (isAlreadyConnected(data)) {
+        setStatus("already_connected");
+        updateInstance(instanceId, { status: "connected" });
+        return;
+      }
+
+      const qr = extractQR(data);
+      if (qr) {
+        const src = qr.startsWith("data:") ? qr : `data:image/png;base64,${qr}`;
+        setQrData(src);
+        setStatus("qr");
+        updateInstance(instanceId, { status: "qr_ready" });
+        startPolling();
+      } else {
+        // No QR in response — might be a different API version
+        setStatus("error");
+        setErrorMsg(
+          `API responded with status ${res.status} but no QR code was found. ` +
+            "Make sure the instance is not already connected."
+        );
+      }
+    } catch (e: any) {
+      setStatus("error");
+      setErrorMsg(e?.message?.includes("Network") || !e?.message
+        ? "Network error — check your Evolution API URL."
+        : e.message);
+    }
+  }, [
+    settings,
+    instanceId,
+    instanceKey,
+    checkConnectionState,
+    startPolling,
+    stopPolling,
+    updateInstance,
+  ]);
+
+  // Start on open, clean up on close
   useEffect(() => {
     if (!visible) {
+      stopPolling();
       setQrData(null);
       setStatus("loading");
       setErrorMsg("");
       return;
     }
     fetchQR();
+    return stopPolling;
   }, [visible]);
-
-  useEffect(() => {
-    if (status !== "qr") return;
-    const interval = setInterval(checkStatus, 3000);
-    setPolling(true);
-    return () => {
-      clearInterval(interval);
-      setPolling(false);
-    };
-  }, [status]);
-
-  const fetchQR = async () => {
-    if (!settings.evolutionApiUrl || !settings.evolutionApiKey) {
-      setStatus("error");
-      setErrorMsg("Please configure the Evolution API URL and key in Settings first.");
-      return;
-    }
-
-    try {
-      setStatus("loading");
-      const base = settings.evolutionApiUrl.replace(/\/$/, "");
-      const res = await fetch(`${base}/instance/connect/${instanceId}`, {
-        headers: { apikey: settings.evolutionApiKey },
-      });
-      const data = await res.json();
-      if (data?.base64) {
-        setQrData(data.base64);
-        setStatus("qr");
-        updateInstance(instanceId, { status: "qr_ready" });
-      } else {
-        setStatus("error");
-        setErrorMsg("Could not get QR code. Check your API configuration.");
-      }
-    } catch (e) {
-      setStatus("error");
-      setErrorMsg("Network error. Check your Evolution API URL.");
-    }
-  };
-
-  const checkStatus = async () => {
-    if (!settings.evolutionApiUrl || !settings.evolutionApiKey) return;
-    try {
-      const base = settings.evolutionApiUrl.replace(/\/$/, "");
-      const res = await fetch(`${base}/instance/connectionState/${instanceId}`, {
-        headers: { apikey: settings.evolutionApiKey },
-      });
-      const data = await res.json();
-      const state = data?.instance?.state;
-      if (state === "open" || state === "connected") {
-        setStatus("connected");
-        updateInstance(instanceId, {
-          status: "connected",
-          lastConnected: new Date().toISOString(),
-        });
-        setTimeout(() => {
-          onConnected();
-          onClose();
-        }, 1500);
-      }
-    } catch (e) {
-      // ignore polling errors
-    }
-  };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={[styles.overlay]}>
+      <View style={styles.overlay}>
         <View
           style={[
             styles.sheet,
-            { backgroundColor: colors.card, paddingBottom: insets.bottom + 24 },
+            {
+              backgroundColor: colors.card,
+              paddingBottom: (Platform.OS === "web" ? 24 : insets.bottom) + 24,
+            },
           ]}
         >
           <View style={[styles.handle, { backgroundColor: colors.border }]} />
+
+          {/* Header */}
           <View style={styles.topRow}>
-            <Text style={[styles.title, { color: colors.foreground }]}>Connect {instanceName}</Text>
-            <TouchableOpacity onPress={onClose} style={[styles.closeBtn, { backgroundColor: colors.muted }]}>
+            <Text style={[styles.title, { color: colors.foreground }]}>
+              Connect {instanceName}
+            </Text>
+            <TouchableOpacity
+              onPress={onClose}
+              style={[styles.closeBtn, { backgroundColor: colors.muted }]}
+            >
               <Feather name="x" size={18} color={colors.mutedForeground} />
             </TouchableOpacity>
           </View>
 
+          {/* Loading */}
           {status === "loading" && (
             <View style={styles.center}>
               <ActivityIndicator size="large" color={colors.primary} />
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-                Connecting to Evolution API...
+                Requesting QR code...
               </Text>
             </View>
           )}
 
+          {/* QR code */}
           {status === "qr" && qrData && (
             <View style={styles.center}>
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-                Scan this QR code with WhatsApp
+                Scan with WhatsApp on your phone
               </Text>
-              <View style={[styles.qrBox, { borderColor: colors.border, backgroundColor: "#ffffff" }]}>
+              <View style={[styles.qrBox, { borderColor: colors.border, backgroundColor: "#fff" }]}>
                 {Platform.OS === "web" ? (
+                  // @ts-ignore - web only
                   <img
                     src={qrData}
                     style={{ width: 220, height: 220, objectFit: "contain" }}
                     alt="QR Code"
                   />
                 ) : (
-                  // eslint-disable-next-line @typescript-eslint/no-var-requires
-                  (() => {
-                    const { Image } = require("react-native");
-                    return <Image source={{ uri: qrData }} style={{ width: 220, height: 220 }} resizeMode="contain" />;
-                  })()
+                  <Image
+                    source={{ uri: qrData }}
+                    style={{ width: 220, height: 220 }}
+                    resizeMode="contain"
+                  />
                 )}
               </View>
+
+              {/* Steps */}
               <View style={styles.stepsRow}>
                 {["Open WhatsApp", "Tap Linked Devices", "Scan QR code"].map((s, i) => (
                   <View key={i} style={styles.step}>
                     <View style={[styles.stepNum, { backgroundColor: colors.primary }]}>
-                      <Text style={[styles.stepNumText, { color: colors.primaryForeground }]}>{i + 1}</Text>
+                      <Text style={[styles.stepNumText, { color: colors.primaryForeground }]}>
+                        {i + 1}
+                      </Text>
                     </View>
                     <Text style={[styles.stepText, { color: colors.mutedForeground }]}>{s}</Text>
                   </View>
                 ))}
               </View>
-              <TouchableOpacity onPress={fetchQR} style={[styles.refreshBtn, { borderColor: colors.border }]}>
+
+              <View style={styles.waitingRow}>
+                <ActivityIndicator size="small" color={colors.primary} />
+                <Text style={[styles.waitingText, { color: colors.mutedForeground }]}>
+                  Waiting for scan...
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                onPress={fetchQR}
+                style={[styles.refreshBtn, { borderColor: colors.border }]}
+              >
                 <Feather name="refresh-cw" size={14} color={colors.mutedForeground} />
-                <Text style={[styles.refreshText, { color: colors.mutedForeground }]}>Refresh QR</Text>
+                <Text style={[styles.refreshText, { color: colors.mutedForeground }]}>
+                  Refresh QR
+                </Text>
               </TouchableOpacity>
             </View>
           )}
 
+          {/* Already connected */}
+          {status === "already_connected" && (
+            <View style={styles.center}>
+              <View style={[styles.successIcon, { backgroundColor: `${colors.primary}22` }]}>
+                <Feather name="check-circle" size={48} color={colors.primary} />
+              </View>
+              <Text style={[styles.successText, { color: colors.foreground }]}>
+                Already Connected
+              </Text>
+              <Text style={[styles.hint, { color: colors.mutedForeground }]}>
+                This instance is already linked to WhatsApp.
+              </Text>
+              <TouchableOpacity
+                onPress={onClose}
+                style={[styles.retryBtn, { backgroundColor: colors.primary }]}
+              >
+                <Text style={[styles.retryText, { color: colors.primaryForeground }]}>Done</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* Connected */}
           {status === "connected" && (
             <View style={styles.center}>
               <View style={[styles.successIcon, { backgroundColor: `${colors.primary}22` }]}>
@@ -178,18 +316,23 @@ export function QRModal({ visible, instanceId, instanceName, onClose, onConnecte
             </View>
           )}
 
+          {/* Error */}
           {status === "error" && (
             <View style={styles.center}>
               <View style={[styles.errorIcon, { backgroundColor: `${colors.destructive}15` }]}>
                 <Feather name="wifi-off" size={40} color={colors.destructive} />
               </View>
-              <Text style={[styles.errorText, { color: colors.destructive }]}>Connection Failed</Text>
+              <Text style={[styles.errorText, { color: colors.destructive }]}>
+                Connection Failed
+              </Text>
               <Text style={[styles.hint, { color: colors.mutedForeground }]}>{errorMsg}</Text>
               <TouchableOpacity
                 onPress={fetchQR}
                 style={[styles.retryBtn, { backgroundColor: colors.primary }]}
               >
-                <Text style={[styles.retryText, { color: colors.primaryForeground }]}>Try Again</Text>
+                <Text style={[styles.retryText, { color: colors.primaryForeground }]}>
+                  Try Again
+                </Text>
               </TouchableOpacity>
             </View>
           )}
@@ -209,7 +352,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 24,
-    minHeight: 420,
+    minHeight: 440,
   },
   handle: {
     width: 40,
@@ -227,6 +370,8 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 18,
     fontFamily: "Inter_600SemiBold",
+    flex: 1,
+    marginRight: 10,
   },
   closeBtn: {
     width: 32,
@@ -244,7 +389,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: "Inter_400Regular",
     textAlign: "center",
-    maxWidth: 280,
+    maxWidth: 290,
     lineHeight: 20,
   },
   qrBox: {
@@ -277,6 +422,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: "Inter_400Regular",
     textAlign: "center",
+  },
+  waitingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  waitingText: {
+    fontSize: 13,
+    fontFamily: "Inter_400Regular",
   },
   refreshBtn: {
     flexDirection: "row",
